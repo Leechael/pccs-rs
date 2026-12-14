@@ -262,6 +262,13 @@ pub async fn post_nvidia_nras_attest_gpu(
     Ok(amd_response(state.cache.get_nvidia_nras(&body).await?))
 }
 
+pub async fn post_nvidia_nras_v4_attest_gpu(
+    State(state): State<AppState>,
+    PccsJson(body): PccsJson<Value>,
+) -> Result<Response, PccsError> {
+    Ok(amd_response(state.cache.get_nvidia_nras_v4(&body).await?))
+}
+
 // --------------- pckcert ---------------
 
 pub async fn get_pckcert(
@@ -546,7 +553,7 @@ fn route_expects_body(method: &Method, path: &str) -> bool {
                 "/sgx/certification/v3/appraisalpolicy" | "/sgx/certification/v4/appraisalpolicy"
             )
             | (&Method::POST, "/ocsp")
-            | (&Method::POST, "/nvidia/nras/attest/gpu")
+            | (&Method::POST, "/nvidia/nras/attest/gpu" | "/nvidia/nras/v4/attest/gpu")
     )
 }
 

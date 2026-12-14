@@ -3139,13 +3139,17 @@ async fn readthrough_cap_comes_from_the_config() {
     let _ = std::fs::remove_dir_all(db_path);
 }
 
-fn nras_post(body: impl Into<Body>) -> Request<Body> {
+fn nras_post_at(path: &str, body: impl Into<Body>) -> Request<Body> {
     Request::builder()
         .method("POST")
-        .uri("/nvidia/nras/attest/gpu")
+        .uri(path)
         .header("content-type", "application/json")
         .body(body.into())
         .unwrap()
+}
+
+fn nras_post(body: impl Into<Body>) -> Request<Body> {
+    nras_post_at("/nvidia/nras/attest/gpu", body)
 }
 
 fn assert_nras_cors(headers: &axum::http::HeaderMap) {
@@ -3195,6 +3199,57 @@ async fn spawn_nras(
     format!("http://{addr}")
 }
 
+fn record_nras_call(
+    seen: &Mutex<Vec<(String, serde_json::Value)>>,
+    path: &str,
+    body: &bytes::Bytes,
+) {
+    let value: serde_json::Value = serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+    seen.lock().unwrap().push((path.to_string(), value));
+}
+
+fn nras_echo(body: bytes::Bytes) -> (StatusCode, axum::http::HeaderMap, bytes::Bytes) {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    (StatusCode::OK, headers, body)
+}
+
+/// Mock NRAS that records which attest path received which JSON body.
+async fn spawn_nras_recording(seen: Arc<Mutex<Vec<(String, serde_json::Value)>>>) -> String {
+    let v3 = seen.clone();
+    let v4 = seen;
+    let upstream_app = axum::Router::new()
+        .route(
+            "/v3/attest/gpu",
+            axum::routing::post(move |body: bytes::Bytes| {
+                let seen = v3.clone();
+                async move {
+                    record_nras_call(&seen, "/v3/attest/gpu", &body);
+                    nras_echo(body)
+                }
+            }),
+        )
+        .route(
+            "/v4/attest/gpu",
+            axum::routing::post(move |body: bytes::Bytes| {
+                let seen = v4.clone();
+                async move {
+                    record_nras_call(&seen, "/v4/attest/gpu", &body);
+                    nras_echo(body)
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, upstream_app).await.ok();
+    });
+    format!("http://{addr}")
+}
+
 #[tokio::test]
 async fn nvidia_nras_proxies_json_and_is_not_cached() {
     let calls = Arc::new(AtomicU64::new(0));
@@ -3224,12 +3279,88 @@ async fn nvidia_nras_proxies_json_and_is_not_cached() {
 }
 
 #[tokio::test]
+async fn nvidia_nras_v3_and_v4_forward_to_matching_upstream_paths() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let upstream = spawn_nras_recording(seen.clone()).await;
+    let db_path =
+        std::env::temp_dir().join(format!("pccs-rs-nras-v4-proxy-{}", uuid::Uuid::new_v4()));
+    let cfg = Config {
+        uri: String::new(),
+        nvidia_nras_uri: upstream,
+        db_path: db_path.clone(),
+        upstream_max_attempts: 1,
+        ..Config::test_default()
+    };
+    let app = create_app_from_config(cfg);
+
+    let v3_payload = json!({
+        "nonce": "aa",
+        "evidence_list": [],
+        "claims_version": "3.0"
+    });
+    let (status, headers, body) = send(app.clone(), nras_post(v3_payload.to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, v3_payload.to_string().as_bytes());
+    assert_nras_cors(&headers);
+
+    let v4_payload = json!({
+        "nonce": "bb",
+        "evidence_list": [{"gpu": "opaque"}],
+        "claims_version": "4.0"
+    });
+    let (status, headers, body) =
+        send(app.clone(), nras_post_at("/nvidia/nras/v4/attest/gpu", v4_payload.to_string())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, v4_payload.to_string().as_bytes());
+    assert_nras_cors(&headers);
+
+    let calls = seen.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "/v3/attest/gpu");
+    assert_eq!(calls[0].1, v3_payload);
+    assert_eq!(calls[1].0, "/v4/attest/gpu");
+    assert_eq!(calls[1].1, v4_payload);
+    assert_eq!(calls[1].1["claims_version"], "4.0");
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(db_path);
+}
+
+#[tokio::test]
+async fn nvidia_nras_v4_offline_never_calls_upstream() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let upstream = spawn_nras_recording(seen.clone()).await;
+    let db_path =
+        std::env::temp_dir().join(format!("pccs-rs-nras-v4-offline-{}", uuid::Uuid::new_v4()));
+    let cfg = Config {
+        uri: String::new(),
+        nvidia_nras_uri: upstream,
+        cache_mode: CacheMode::Offline,
+        db_path: db_path.clone(),
+        upstream_max_attempts: 1,
+        ..Config::test_default()
+    };
+    let app = create_app_from_config(cfg);
+    let (status, headers, _) = send(
+        app.clone(),
+        nras_post_at("/nvidia/nras/v4/attest/gpu", json!({"claims_version": "4.0"}).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_nras_cors(&headers);
+    assert!(seen.lock().unwrap().is_empty());
+
+    drop(app);
+    let _ = std::fs::remove_dir_all(db_path);
+}
+
+#[tokio::test]
 async fn nvidia_nras_options_preflight_is_cors() {
     let mut ids = Vec::new();
-    for _ in 0..2 {
+    for uri in ["/nvidia/nras/attest/gpu", "/nvidia/nras/v4/attest/gpu"] {
         let req = Request::builder()
             .method("OPTIONS")
-            .uri("/nvidia/nras/attest/gpu")
+            .uri(uri)
             .header(headers::REQUEST_ID, "client-supplied-id")
             .body(Body::empty())
             .unwrap();
@@ -4005,6 +4136,7 @@ async fn every_documented_route_is_registered() {
         ("GET", "/v1/rim/some-id"),
         ("POST", "/ocsp"),
         ("POST", "/nvidia/nras/attest/gpu"),
+        ("POST", "/nvidia/nras/v4/attest/gpu"),
     ];
 
     for (method, path) in routes {
@@ -5553,14 +5685,16 @@ async fn nvidia_nras_oversize_body_is_413_with_cors() {
     let mut cfg = Config::test_default();
     cfg.max_body_size = 64;
     let router = app_cfg(cfg);
-    let req = Request::builder()
-        .method("POST")
-        .uri("/nvidia/nras/attest/gpu")
-        .header("content-type", "application/json")
-        .body(Body::from(format!("{{\"x\":\"{}\"}}", "a".repeat(256))))
-        .unwrap();
-    let (status, headers, body) = send(router, req).await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(body.as_ref(), b"Content too large.");
-    assert_nras_cors(&headers);
+    for path in ["/nvidia/nras/attest/gpu", "/nvidia/nras/v4/attest/gpu"] {
+        let req = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(Body::from(format!("{{\"x\":\"{}\"}}", "a".repeat(256))))
+            .unwrap();
+        let (status, headers, body) = send(router.clone(), req).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+        assert_eq!(body.as_ref(), b"Content too large.", "{path}");
+        assert_nras_cors(&headers);
+    }
 }

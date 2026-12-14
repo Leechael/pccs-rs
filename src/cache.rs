@@ -462,8 +462,27 @@ impl Cache {
 
     /// Stateless NVIDIA NRAS GPU attestation proxy. Not cached: the result is
     /// nonce-bound. OFFLINE never calls upstream. LAZY and REQ both proxy.
+    /// `POST /nvidia/nras/attest/gpu` forwards to `{host}/v3/attest/gpu`.
     pub async fn get_nvidia_nras(
         &self,
+        body: &serde_json::Value,
+    ) -> Result<AmdKdsResponse, PccsError> {
+        self.proxy_nvidia_nras("/v3/attest/gpu", body).await
+    }
+
+    /// Same as [`Self::get_nvidia_nras`], but posts to NRAS `/v4/attest/gpu`.
+    /// `POST /nvidia/nras/v4/attest/gpu` forwards here so newer GPU evidence
+    /// (and `claims_version`) can reach the v4 API.
+    pub async fn get_nvidia_nras_v4(
+        &self,
+        body: &serde_json::Value,
+    ) -> Result<AmdKdsResponse, PccsError> {
+        self.proxy_nvidia_nras("/v4/attest/gpu", body).await
+    }
+
+    async fn proxy_nvidia_nras(
+        &self,
+        path: &str,
         body: &serde_json::Value,
     ) -> Result<AmdKdsResponse, PccsError> {
         if self.mode == CacheMode::Offline {
@@ -472,7 +491,7 @@ impl Cache {
         if self.nvidia_nras_uri.is_empty() {
             return Err(error::NVIDIA_NRAS_ACCESS_FAILURE);
         }
-        let url = format!("{}/v3/attest/gpu", self.nvidia_nras_uri);
+        let url = format!("{}{path}", self.nvidia_nras_uri);
         let payload = serde_json::to_vec(body).map_err(|_| error::INVALID_REQ)?;
         let (status, hdrs, body) = self
             .pcs
@@ -493,6 +512,7 @@ impl Cache {
                 .map(|s| s.to_string()),
         })
     }
+
     /// Cached NVIDIA OCSP proxy. Cache key hashes the DER requestList.
     /// Expired entries are never served. OFFLINE never calls upstream;
     /// non-LAZY misses return NO_CACHE_DATA. The OCSP nonce is not part of the

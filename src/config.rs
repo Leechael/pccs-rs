@@ -231,7 +231,8 @@ pub struct ServeArgs {
     #[arg(long, env = "PCCS_NVIDIA_RIM_CACHE_TTL_SECONDS")]
     pub nvidia_rim_cache_ttl_seconds: Option<u64>,
 
-    /// NVIDIA NRAS host. `POST /nvidia/nras/attest/gpu` is forwarded to `{host}/v3/attest/gpu`.
+    /// NVIDIA NRAS host. `POST /nvidia/nras/attest/gpu` is forwarded to `{host}/v3/attest/gpu`;
+    /// `POST /nvidia/nras/v4/attest/gpu` is forwarded to `{host}/v4/attest/gpu`.
     #[arg(long, env = "PCCS_NVIDIA_NRAS_URI")]
     pub nvidia_nras_uri: Option<String>,
 
