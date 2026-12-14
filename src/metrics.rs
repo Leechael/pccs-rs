@@ -100,6 +100,7 @@ const ROUTES: &[&str] = &[
     "/v1/rim/{*rest}",
     "/ocsp",
     "/nvidia/nras/attest/gpu",
+    "/nvidia/nras/v4/attest/gpu",
     "/metrics",
     "unmatched",
 ];
@@ -633,7 +634,9 @@ mod tests {
             assert!(!concrete.contains('{'), "add a concrete test path for {template}");
             let method = if template.ends_with("/platformcollateral") {
                 "PUT"
-            } else if ["/ocsp", "/nvidia/nras/attest/gpu"].contains(&template) {
+            } else if ["/ocsp", "/nvidia/nras/attest/gpu", "/nvidia/nras/v4/attest/gpu"]
+                .contains(&template)
+            {
                 "POST"
             } else {
                 "GET"

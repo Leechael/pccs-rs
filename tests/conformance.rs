@@ -387,6 +387,7 @@ fn public_routes() -> &'static [(&'static str, &'static str)] {
         ("GET", "/v1/rim/some-id"),
         ("POST", "/ocsp"),
         ("POST", "/nvidia/nras/attest/gpu"),
+        ("POST", "/nvidia/nras/v4/attest/gpu"),
     ]
 }
 
@@ -449,6 +450,7 @@ async fn unexpected_body_on_no_body_routes_is_413() {
                 | ("PUT", "/sgx/certification/v4/appraisalpolicy")
                 | ("POST", "/ocsp")
                 | ("POST", "/nvidia/nras/attest/gpu")
+                | ("POST", "/nvidia/nras/v4/attest/gpu")
         ) {
             continue;
         }

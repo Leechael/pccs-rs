@@ -3,7 +3,7 @@
 Rust + Tokio replacement for
 [Intel PCCS](https://github.com/intel/confidential-computing.tee.dcap.pccs)
 (Provisioning Certificate Caching Service). HTTP API is 1:1 with Node PCCS
-(SGX v3 + v4, TDX v4) and also provides read-through caches for AMD KDS (`/vcek/`, `/vlek/`), NVIDIA RIM (`/v1/rim/`), and NVIDIA OCSP (`POST /ocsp`), plus a stateless proxy for NVIDIA NRAS GPU attestation (`POST /nvidia/nras/attest/gpu`).
+(SGX v3 + v4, TDX v4) and also provides read-through caches for AMD KDS (`/vcek/`, `/vlek/`), NVIDIA RIM (`/v1/rim/`), and NVIDIA OCSP (`POST /ocsp`), plus stateless proxies for NVIDIA NRAS GPU attestation (`POST /nvidia/nras/attest/gpu` and `POST /nvidia/nras/v4/attest/gpu`).
 The cache is RocksDB and survives restart.
 
 Collateral endpoints carry permissive CORS (`Access-Control-Allow-Origin: *`,
@@ -200,11 +200,15 @@ db_path = "/var/lib/pccs-rs"
   sweep still remove entries earlier.
 - The NVIDIA NRAS host defaults to `https://nras.attestation.nvidia.com`.
   `POST /nvidia/nras/attest/gpu` is a **stateless CORS proxy** to
-  `{host}/v3/attest/gpu`. Responses are nonce-bound and are **not** stored in
-  RocksDB. `Cache-Control: no-store` is applied to every `/nvidia/nras`
-  response (and its preflight), including extractor errors and `413`.
-  Example:
+  `{host}/v3/attest/gpu`. `POST /nvidia/nras/v4/attest/gpu` is the same proxy
+  for `{host}/v4/attest/gpu` (newer GPU evidence and a client-supplied
+  `claims_version`, for example `"4.0"`). The JSON body is passed through
+  unchanged. Responses are nonce-bound and are **not** stored in RocksDB.
+  `Cache-Control: no-store` is applied to every `/nvidia/nras` response (and
+  its preflight), including extractor errors and `413`.
+  Examples:
   `curl -sS -X POST http://127.0.0.1:8081/nvidia/nras/attest/gpu -H 'Content-Type: application/json' -d '{"nonce":"…","evidence_list":[…]}'`
+  `curl -sS -X POST http://127.0.0.1:8081/nvidia/nras/v4/attest/gpu -H 'Content-Type: application/json' -d '{"nonce":"…","evidence_list":[…],"claims_version":"4.0"}'`
 - `api_key` is sent where Node sends it: on `pckcerts`, and on every request
   to `https://validation.api.trustedservices.intel.com/`. Never on CRL
   downloads.
@@ -288,7 +292,7 @@ interval before a new TCB info or CRL is visible to clients. Values between
 
 ### Caching modes
 
-| Mode | GET miss | POST /platforms | Refresh | NRAS `POST /nvidia/nras/attest/gpu` |
+| Mode | GET miss | POST /platforms | Refresh | NRAS `POST /nvidia/nras/attest/gpu` and `POST /nvidia/nras/v4/attest/gpu` |
 |------|----------|-----------------|---------|--------------------------------------|
 | **LAZY** | Fetch upstream, store, return. v3 miss → 410. | Fill if unknown; a failed fill fails the POST | Allowed | Proxy online, not cached |
 | **REQ** | `/pckcert` → 461 if unknown; other GETs → 404 | Queue, fill, drop this platform's row | Allowed | Proxy online, not cached |
@@ -430,6 +434,9 @@ REQ / OFFLINE answer `461` for those platforms until refilled.
   expires at `nextUpdate`; non-LAZY miss is 404)
 - NVIDIA NRAS CORS proxy `POST /nvidia/nras/attest/gpu` →
   `nras.attestation.nvidia.com/v3/attest/gpu` (no persistence; OFFLINE is 503)
+- NVIDIA NRAS CORS proxy `POST /nvidia/nras/v4/attest/gpu` →
+  `nras.attestation.nvidia.com/v4/attest/gpu` (same stateless behavior; JSON
+  body including `claims_version` is passed through)
 - Collateral-scoped CORS (`Access-Control-Allow-Origin: *` on Intel/AMD/
   NVIDIA collateral responses, OPTIONS preflight answered on those paths,
   `Expose-Headers` covers the Intel issuer-chain and `SGX-TCBm` headers) for

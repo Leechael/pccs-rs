@@ -135,15 +135,13 @@ async fn uncovered_routes_never_get_cache_control() {
         let (_, headers) = call(&app, Method::GET, path).await;
         assert!(cache_control(&headers).is_empty(), "{path}: {:?}", cache_control(&headers));
     }
-    let req = Request::builder()
-        .method(Method::POST)
-        .uri("/nvidia/nras/attest/gpu")
-        .body(Body::empty())
-        .unwrap();
-    let resp = Router::clone(&app).oneshot(req).await.unwrap();
-    let values: Vec<_> = resp.headers().get_all("cache-control").iter().collect();
-    assert_eq!(values.len(), 1, "NRAS keeps exactly its own header");
-    assert_eq!(values[0], "no-store");
+    for path in ["/nvidia/nras/attest/gpu", "/nvidia/nras/v4/attest/gpu"] {
+        let req = Request::builder().method(Method::POST).uri(path).body(Body::empty()).unwrap();
+        let resp = Router::clone(&app).oneshot(req).await.unwrap();
+        let values: Vec<_> = resp.headers().get_all("cache-control").iter().collect();
+        assert_eq!(values.len(), 1, "{path}: NRAS keeps exactly its own header");
+        assert_eq!(values[0], "no-store", "{path}");
+    }
 }
 
 #[tokio::test]

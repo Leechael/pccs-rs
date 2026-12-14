@@ -62,5 +62,7 @@ pub fn nvidia_ocsp_router() -> Router<AppState> {
 }
 
 pub fn nvidia_nras_router() -> Router<AppState> {
-    Router::new().route("/attest/gpu", post(handlers::post_nvidia_nras_attest_gpu))
+    Router::new()
+        .route("/attest/gpu", post(handlers::post_nvidia_nras_attest_gpu))
+        .route("/v4/attest/gpu", post(handlers::post_nvidia_nras_v4_attest_gpu))
 }
