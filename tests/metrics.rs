@@ -40,7 +40,17 @@ async fn metrics_cold_then_hit_observes_actual_upstream_and_store() {
     let seen = calls.clone();
     let mock = Router::new().fallback(axum::routing::get(move || {
         seen.fetch_add(1, Ordering::Relaxed);
-        async { ([("content-type", "application/pkix-cert")], "synthetic certificate") }
+        async {
+            // The read-through cache requires an X.509 validity window.
+            let cert = hex::decode(concat!(
+                "306a305b020101300506032b6570300f310d300b06035504030c0454657374301e",
+                "170d3230303130313030303030305a170d3439303130313030303030305a300f",
+                "310d300b06035504030c0454657374300d300506032b65700304006b65793005",
+                "06032b6570030400736967",
+            ))
+            .unwrap();
+            ([("content-type", "application/pkix-cert")], cert)
+        }
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

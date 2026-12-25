@@ -2492,6 +2492,14 @@ const TCB: &str = "/sgx/certification/v4/tcb?fmspc=ABCDABCDABCD";
 const QE: &str = "/sgx/certification/v4/qe/identity";
 const PCKCRL: &str = "/sgx/certification/v4/pckcrl?ca=processor";
 
+// Synthetic key and signature; only the 2020-2049 validity window is used.
+const AMD_CERT_PEM: &str = "-----BEGIN CERTIFICATE-----
+MGowWwIBATAFBgMrZXAwDzENMAsGA1UEAwwEVGVzdDAeFw0yMDAxMDEwMDAwMDBa
+Fw00OTAxMDEwMDAwMDBaMA8xDTALBgNVBAMMBFRlc3QwDTAFBgMrZXADBABrZXkw
+BQYDK2VwAwQAc2ln
+-----END CERTIFICATE-----
+";
+
 async fn spawn_amd_kds(calls: Arc<AtomicU64>) -> String {
     let app = axum::Router::new().route(
         "/vcek/v1/Genoa/cert_chain",
@@ -2499,7 +2507,7 @@ async fn spawn_amd_kds(calls: Arc<AtomicU64>) -> String {
             let calls = calls.clone();
             async move {
                 calls.fetch_add(1, Ordering::Relaxed);
-                ([("content-type", "application/octet-stream")], "amd-chain")
+                ([("content-type", "application/octet-stream")], AMD_CERT_PEM)
             }
         }),
     );
@@ -2529,7 +2537,7 @@ async fn amd_kds_cert_chain_is_cached_by_its_full_url() {
     for _ in 0..2 {
         let (status, headers, body) = send(app.clone(), get("/vcek/v1/Genoa/cert_chain")).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, "amd-chain");
+        assert_eq!(body, AMD_CERT_PEM);
         assert_eq!(headers.get("content-type").unwrap(), "application/octet-stream");
     }
     assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -2647,7 +2655,7 @@ async fn concurrent_amd_kds_misses_issue_one_upstream_fetch() {
             async move {
                 calls.fetch_add(1, Ordering::Relaxed);
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                "amd-chain"
+                AMD_CERT_PEM
             }
         }),
     );
@@ -2700,7 +2708,7 @@ async fn amd_kds_cache_survives_restart() {
     let second = create_app_from_config(cfg);
     let (status, _, body) = send(second.clone(), get("/vcek/v1/Genoa/cert_chain")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, "amd-chain");
+    assert_eq!(body, AMD_CERT_PEM);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 
     drop(second);
@@ -2793,7 +2801,7 @@ async fn amd_kds_ttl_starts_after_the_upstream_response() {
             async move {
                 calls.fetch_add(1, Ordering::Relaxed);
                 tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-                "amd-chain"
+                AMD_CERT_PEM
             }
         }),
     );
@@ -2861,7 +2869,11 @@ async fn amd_vcek_cache_key_includes_the_complete_query() {
             let calls = mock_calls.clone();
             async move {
                 calls.fetch_add(1, Ordering::Relaxed);
-                uri.query().unwrap_or_default().to_string()
+                match uri.query().unwrap_or_default() {
+                    "blSPL=1&snpSPL=3&teeSPL=2&ucodeSPL=4" => AMD_CERT_PEM.to_string(),
+                    "blSPL=1&snpSPL=3&teeSPL=2&ucodeSPL=5" => AMD_CERT_PEM.replace('\n', "\r\n"),
+                    query => panic!("unexpected KDS query: {query}"),
+                }
             }
         }),
     );
@@ -2887,8 +2899,8 @@ async fn amd_vcek_cache_key_includes_the_complete_query() {
     let (_, _, body_one) = send(app.clone(), get(&one)).await;
     let (_, _, body_two) = send(app.clone(), get(&two)).await;
     let (_, _, body_one_cached) = send(app.clone(), get(&one)).await;
-    assert_eq!(body_one, "blSPL=1&snpSPL=3&teeSPL=2&ucodeSPL=4");
-    assert_eq!(body_two, "blSPL=1&snpSPL=3&teeSPL=2&ucodeSPL=5");
+    assert_eq!(body_one, AMD_CERT_PEM);
+    assert_eq!(body_two, AMD_CERT_PEM.replace('\n', "\r\n"));
     assert_eq!(body_one_cached, body_one);
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 
@@ -3117,7 +3129,7 @@ async fn amd_kds_does_not_forward_the_intel_api_key() {
 
 #[tokio::test]
 async fn readthrough_cap_comes_from_the_config() {
-    let (upstream, seen) = spawn_recording_upstream(StatusCode::OK, &[], "ok").await;
+    let (upstream, seen) = spawn_recording_upstream(StatusCode::OK, &[], AMD_CERT_PEM).await;
     let (mut cfg, db_path) = amd_cfg(upstream, "pccs-rs-amd-cap");
     cfg.readthrough_max_entries_per_kind = 2;
     let app = create_app_from_config(cfg);
@@ -3672,7 +3684,7 @@ async fn concurrent_amd_kds_throttled_responses_issue_one_upstream_fetch() {
 
 #[tokio::test]
 async fn amd_kds_unknown_query_is_rejected_and_known_params_are_canonicalised() {
-    let (upstream, seen) = spawn_recording_upstream(StatusCode::OK, &[], "ok").await;
+    let (upstream, seen) = spawn_recording_upstream(StatusCode::OK, &[], AMD_CERT_PEM).await;
     let (cfg, db_path) = amd_cfg(upstream, "pccs-rs-amd-canon");
     let app = create_app_from_config(cfg);
     let hwid = "ab".repeat(64);

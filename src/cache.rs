@@ -158,6 +158,58 @@ impl From<AmdKdsRecord> for AmdKdsResponse {
     }
 }
 
+const AMD_CRL_MAX_AGE: u64 = 7 * 86400;
+
+// Parse on read as well as on fill: records persisted by older versions only
+// carry fetched_at. The verifier remains responsible for signature checks.
+fn amd_validity(rec: &AmdKdsRecord) -> Option<std::ops::Range<u64>> {
+    use x509_cert::{der::Decode, Certificate};
+
+    if rec.url.ends_with("/crl") {
+        let list = x509_cert::crl::CertificateList::from_der(&rec.body).ok()?.tbs_cert_list;
+        return Some(
+            list.this_update.to_unix_duration().as_secs()
+                ..list.next_update?.to_unix_duration().as_secs(),
+        );
+    }
+
+    let validity = |cert: Certificate| {
+        let dates = cert.tbs_certificate.validity;
+        dates.not_before.to_unix_duration().as_secs()..dates.not_after.to_unix_duration().as_secs()
+    };
+    let pem = rec.body.trim_ascii();
+    if pem.starts_with(b"-----BEGIN CERTIFICATE-----") {
+        if !pem.ends_with(b"-----END CERTIFICATE-----") {
+            return None;
+        }
+        // Every link must be current, regardless of chain order.
+        Certificate::load_pem_chain(pem)
+            .ok()?
+            .into_iter()
+            .map(validity)
+            .reduce(|a, b| a.start.max(b.start)..a.end.min(b.end))
+    } else {
+        Some(validity(Certificate::from_der(&rec.body).ok()?))
+    }
+}
+
+fn amd_deadline(rec: &AmdKdsRecord, now: u64) -> Option<u64> {
+    let window = amd_validity(rec)?;
+    if !window.contains(&now) {
+        return None;
+    }
+    Some(if rec.url.ends_with("/crl") {
+        window.end.min(rec.fetched_at.saturating_add(AMD_CRL_MAX_AGE))
+    } else {
+        window.end
+    })
+}
+
+fn url_record_is_fresh(kind: Kind, rec: &AmdKdsRecord, ttl: u64, now: u64) -> bool {
+    now.saturating_sub(rec.fetched_at) < ttl
+        && (kind != Kind::AmdKds || amd_deadline(rec, now).is_some_and(|end| now < end))
+}
+
 async fn wait_refresh_result(mut rx: RefreshWatch) -> Option<Result<(), PccsError>> {
     loop {
         let current = rx.borrow().clone();
@@ -654,7 +706,7 @@ impl Cache {
         let mut outcome = CacheResult::Miss;
         if let Some(rec) = load(&self.store, &url) {
             // deferred: stale-if-error for AMD/NVIDIA | impact: after TTL expiry a throttled upstream turns every request into 502 while a copy exists on disk | trigger: user decision
-            if now.saturating_sub(rec.fetched_at) < ttl {
+            if url_record_is_fresh(kind, &rec, ttl, now) {
                 self.store.record_hit(kind);
                 tracing::debug!(kind = kind.as_str(), "cache hit");
                 return Ok(rec.into());
@@ -681,17 +733,28 @@ impl Cache {
         let now = unix_time();
         if let Some(rec) = load(&self.store, &url) {
             // deferred: stale-if-error for AMD/NVIDIA | impact: after TTL expiry a throttled upstream turns every request into 502 while a copy exists on disk | trigger: user decision
-            if now.saturating_sub(rec.fetched_at) < ttl {
+            if url_record_is_fresh(kind, &rec, ttl, now) {
                 return Ok(rec.into());
             }
             self.drop_expired(&key);
         }
 
-        let response = self.fetch_url(&key, upstream, &url, access_failure).await?;
+        let response = self.fetch_url(&key, upstream, &url, access_failure.clone()).await?;
         if response.status != 200 {
             return Ok(response);
         }
         let rec = response.into_record(url);
+        if kind == Kind::AmdKds {
+            match amd_validity(&rec) {
+                Some(window) if !window.contains(&rec.fetched_at) => {
+                    return self.note(&key, Err(access_failure)).await;
+                }
+                // Preserve transparent forwarding for unknown encodings, but never
+                // persist a response without a usable validity window.
+                None => return Ok(rec.into()),
+                Some(_) => {}
+            }
+        }
         save(&self.store, &rec)?;
         Ok(rec.into())
     }
@@ -739,11 +802,11 @@ impl Cache {
     /// Delete the expired read-through records no request came back for.
     fn sweep_expired(&self) {
         let now = unix_time();
-        for (prefix, ttl) in [
-            (keys::AMD_KDS, self.amd_kds_cache_ttl_secs),
-            (keys::NVIDIA_RIM, self.nvidia_rim_cache_ttl_secs),
+        for (prefix, kind, ttl) in [
+            (keys::AMD_KDS, Kind::AmdKds, self.amd_kds_cache_ttl_secs),
+            (keys::NVIDIA_RIM, Kind::NvidiaRim, self.nvidia_rim_cache_ttl_secs),
         ] {
-            let expired = |rec: &AmdKdsRecord| now.saturating_sub(rec.fetched_at) >= ttl;
+            let expired = |rec: &AmdKdsRecord| !url_record_is_fresh(kind, rec, ttl, now);
             log_sweep(prefix, self.store.sweep_prefix(prefix, expired));
         }
         let expired = |rec: &NvidiaOcspRecord| rec.expires_at <= now;
@@ -2177,10 +2240,138 @@ mod tests {
     fn amd_record(url: &str, fetched_at: u64) -> AmdKdsRecord {
         AmdKdsRecord {
             url: url.into(),
-            body: b"cert".to_vec(),
+            body: test_cert(),
             content_type: None,
             content_disposition: None,
             fetched_at,
+        }
+    }
+
+    // Minimal DER certificate with synthetic key/signature and 2020-2049 validity.
+    fn test_cert() -> Vec<u8> {
+        hex::decode(concat!(
+            "306a305b020101300506032b6570300f310d300b06035504030c0454657374301e",
+            "170d3230303130313030303030305a170d3439303130313030303030305a300f",
+            "310d300b06035504030c0454657374300d300506032b65700304006b65793005",
+            "06032b6570030400736967",
+        ))
+        .unwrap()
+    }
+
+    fn test_crl(next_update: Option<u64>) -> Vec<u8> {
+        use x509_cert::der::{Decode, Encode};
+        let mut crl = x509_cert::crl::CertificateList::from_der(include_bytes!(
+            "../tests/fixtures/crl-synthetic.der"
+        ))
+        .unwrap();
+        crl.tbs_cert_list.next_update = next_update.map(|at| {
+            (std::time::UNIX_EPOCH + std::time::Duration::from_secs(at)).try_into().unwrap()
+        });
+        crl.to_der().unwrap()
+    }
+
+    #[tokio::test]
+    async fn amd_certificate_validity_limits_existing_der_and_pem_entries() {
+        use x509_cert::der::{pem::LineEnding, Decode, Encode, EncodePem};
+        let host = "http://127.0.0.1:0";
+        let (_dir, cache) = amd_cache(host, CacheMode::Offline);
+        let now = unix_time();
+        let mut cert = x509_cert::Certificate::from_der(&test_cert()).unwrap();
+        let good = cert.to_pem(LineEnding::LF).unwrap();
+        let mut leaf = amd_record(&format!("{host}/vcek/v1/Genoa/abcd?blSPL=1"), now);
+        let mut chain = amd_record(&format!("{host}/vlek/v1/Genoa/cert_chain"), now);
+        chain.body = format!("{good}{good}").into_bytes();
+        cache.store.put_amd_kds(&chain).unwrap();
+        assert!(cache.get_amd_kds("/vlek/v1/Genoa/cert_chain").await.is_ok());
+
+        cert.tbs_certificate.validity.not_after =
+            (std::time::UNIX_EPOCH + std::time::Duration::from_secs(now)).try_into().unwrap();
+        leaf.body = cert.to_der().unwrap();
+        cache.store.put_amd_kds(&leaf).unwrap();
+        assert!(cache.get_amd_kds("/vcek/v1/Genoa/abcd?blSPL=1").await.is_err());
+        let expired = cert.to_pem(LineEnding::LF).unwrap();
+        for body in
+            [format!("{good}{expired}"), format!("{expired}{good}"), format!("{good}broken")]
+        {
+            chain.body = body.into_bytes();
+            cache.store.put_amd_kds(&chain).unwrap();
+            cache.sweep_expired();
+            assert!(cache.store.get_amd_kds(&chain.url).is_none());
+        }
+        let mut future = x509_cert::Certificate::from_der(&test_cert()).unwrap();
+        future.tbs_certificate.validity.not_before = (std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(now + 3600))
+        .try_into()
+        .unwrap();
+        leaf.body = future.to_der().unwrap();
+        cache.store.put_amd_kds(&leaf).unwrap();
+        assert!(cache.get_amd_kds("/vcek/v1/Genoa/abcd?blSPL=1").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn amd_crl_refetches_expired_persisted_list_before_kds_ttl() {
+        let path = "/vcek/v1/Milan/crl";
+        let now = unix_time();
+        let replacement = test_crl(Some(now + 86400));
+        let body = replacement.clone();
+        let base =
+            spawn(axum::Router::new().route(path, axum::routing::get(move || async move { body })))
+                .await;
+        let host = base.trim_end_matches("/sgx/certification/v4/");
+        let (_dir, cache) = amd_cache(host, CacheMode::Lazy);
+        let mut old = amd_record(&format!("{host}{path}"), now - 3600);
+        old.body = test_crl(Some(now));
+        cache.store.put_amd_kds(&old).unwrap();
+        assert_eq!(cache.get_amd_kds(path).await.unwrap().body, replacement);
+        assert_eq!(cache.store.get_amd_kds(&old.url).unwrap().body, replacement);
+        assert_eq!(cache.get_amd_kds(path).await.unwrap().body, replacement);
+        assert_metric(&cache, "pccs_cache_lookups_total{kind=\"amd_kds\",result=\"hit\"} 1");
+    }
+
+    #[tokio::test]
+    async fn amd_crl_sweep_caps_only_lists_and_keeps_shorter_configured_ttl() {
+        let host = "http://127.0.0.1:0";
+        let (_dir, mut cache) = amd_cache(host, CacheMode::Offline);
+        let now = unix_time();
+        let week = 7 * 86400;
+        let mut list = amd_record(&format!("{host}/vlek/v1/Genoa/crl"), now - week);
+        list.body = test_crl(Some(now + week));
+        let chain = amd_record(&format!("{host}/vlek/v1/Genoa/cert_chain"), now - week);
+        cache.store.put_amd_kds(&chain).unwrap();
+        cache.store.put_amd_kds(&list).unwrap();
+        cache.sweep_expired();
+        assert!(cache.store.get_amd_kds(&list.url).is_none());
+        assert!(cache.store.get_amd_kds(&chain.url).is_some());
+
+        Arc::get_mut(&mut cache).unwrap().amd_kds_cache_ttl_secs = 60;
+        list.fetched_at = now - 60;
+        cache.store.put_amd_kds(&list).unwrap();
+        assert!(cache.get_amd_kds("/vlek/v1/Genoa/crl").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn amd_crl_without_future_next_update_is_not_cached() {
+        let path = "/vcek/v1/Turin/crl";
+        for (body, relay) in [
+            (test_crl(Some(unix_time())), false),
+            (test_crl(None), true),
+            (b"invalid".to_vec(), true),
+        ] {
+            let response = body.clone();
+            let base = spawn(
+                axum::Router::new()
+                    .route(path, axum::routing::get(move || async move { response })),
+            )
+            .await;
+            let host = base.trim_end_matches("/sgx/certification/v4/");
+            let (_dir, cache) = amd_cache(host, CacheMode::Lazy);
+            let result = cache.get_amd_kds(path).await;
+            if relay {
+                assert_eq!(result.unwrap().body, body);
+            } else {
+                assert!(result.is_err());
+            }
+            assert!(cache.store.get_amd_kds(&format!("{host}{path}")).is_none());
         }
     }
 

@@ -45,8 +45,8 @@ toml_edit = "0.22"
 rusqlite = { version = "0.37", features = ["bundled"] }
 # Atomic directory publication without replacing competing paths.
 rustix = { version = "1.1", features = ["fs"] }
-# Parse full CRL ASN.1 without signature verification or byte reserialization.
-x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
+# Parse DER and PEM validity windows without verifying or rewriting the collateral.
+x509-cert = { version = "0.2.5", default-features = false, features = ["std", "pem"] }
 
 [dev-dependencies]
 tempfile = "3"

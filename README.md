@@ -170,6 +170,14 @@ db_path = "/var/lib/pccs-rs"
 - AMD KDS and NVIDIA RIM responses are cached for 30 days by default. Only
   successful `200` responses are stored; the full upstream URL, including the
   query string, is the cache key.
+- `amd_kds_cache_ttl_seconds` is an upper bound, including for entries saved
+  by older releases. A VCEK or VLEK certificate must be within its
+  `notBefore`–`notAfter` window, as must every certificate in a PEM chain.
+  A CRL must be within `thisUpdate`–`nextUpdate` and less than seven days old
+  in the cache. At the end of a window the entry is no longer served. An
+  out-of-window upstream response yields 502. Unreadable material or a CRL
+  without `nextUpdate` is relayed but not stored. These are time checks, not
+  signature verification.
 - The NVIDIA RIM host defaults to `https://rim.attestation.nvidia.com`.
   Request paths under `/v1/rim/` are forwarded unchanged. A legacy `.../v1/rim`
   suffix on the configured host is stripped.
