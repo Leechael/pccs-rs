@@ -182,15 +182,17 @@ fn is_collateral_path(path: &str) -> bool {
 /// `Access-Control-Allow-Origin: *` exposes nothing sensitive and stays valid
 /// on CDN-cached copies (no `Vary: Origin` needed). OPTIONS preflight is
 /// answered here for collateral paths so it does not depend on a matching
-/// route. `Cache-Control: no-store` stays scoped to the nonce-bound
-/// `/nvidia/nras` proxy. Wraps `DefaultBodyLimit` so 413 still gets ACAO, but
+/// route. AMD responses must not be cached beyond the origin's validity checks.
+/// Wraps `DefaultBodyLimit` so 413 still gets ACAO, but
 /// sits inside `add_request_id` so preflight (answered without calling next)
 /// still gets a fresh id.
 pub async fn cors(req: Request, next: Next) -> Response {
     if !is_collateral_path(req.uri().path()) {
         return next.run(req).await;
     }
-    let nras = is_nras_path(req.uri().path());
+    let path = req.uri().path();
+    let nras = is_nras_path(path);
+    let no_store = nras || path.starts_with("/vcek/") || path.starts_with("/vlek/");
     if req.method() == Method::OPTIONS {
         let mut headers = HeaderMap::new();
         insert_cors(&mut headers);
@@ -201,7 +203,7 @@ pub async fn cors(req: Request, next: Next) -> Response {
     }
     let mut response = next.run(req).await;
     insert_cors(response.headers_mut());
-    if nras {
+    if no_store {
         insert(response.headers_mut(), "cache-control", "no-store");
     }
     response

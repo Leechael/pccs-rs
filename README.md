@@ -290,8 +290,13 @@ With `N` set, `GET`/`HEAD` on these routes (SGX v4 and v3, TDX v4: `tcb`,
 value replaces any `Cache-Control` the response already carried. Unset keeps
 today's behaviour; `0` is treated as unset (a startup warning is logged).
 
-`/pckcert`, AMD KDS (`/vcek`, `/vlek`), NVIDIA, `/healthz`, admin and write
-routes never get the header. PCK certificates stay uncached.
+The Intel setting does not apply to `/pckcert`, AMD, NVIDIA, `/healthz`,
+admin or write routes. AMD KDS GET/HEAD responses, including errors, always
+send `Cache-Control: no-store` so the origin checks validity on every request.
+Keep Cloudflare Cache Rules for `/vcek/*` and `/vlek/*` on bypass or honor
+origin headers. If these paths were previously cached, remove any forced Edge
+TTL and purge those objects once: new headers do not evict existing copies.
+Check repeated requests for `no-store` and no `CF-Cache-Status: HIT`.
 
 Cloudflare does not cache extensionless paths by default, so a Cache Rule is
 required: match `GET` on `/sgx/certification/*` and `/tdx/certification/*`,
