@@ -134,6 +134,18 @@ pub struct AmdKdsResponse {
     pub retry_after: Option<String>,
 }
 
+impl AmdKdsResponse {
+    fn into_record(self, url: String) -> AmdKdsRecord {
+        AmdKdsRecord {
+            url,
+            body: self.body,
+            content_type: self.content_type,
+            content_disposition: self.content_disposition,
+            fetched_at: unix_time(),
+        }
+    }
+}
+
 impl From<AmdKdsRecord> for AmdKdsResponse {
     fn from(rec: AmdKdsRecord) -> Self {
         Self {
@@ -675,9 +687,24 @@ impl Cache {
             self.drop_expired(&key);
         }
 
-        let fetched =
-            self.pcs.get_url_for(upstream, &url).await.map_err(|_| access_failure.clone());
-        let (status, headers, body) = self.note(&key, fetched).await?;
+        let response = self.fetch_url(&key, upstream, &url, access_failure).await?;
+        if response.status != 200 {
+            return Ok(response);
+        }
+        let rec = response.into_record(url);
+        save(&self.store, &rec)?;
+        Ok(rec.into())
+    }
+
+    async fn fetch_url(
+        &self,
+        key: &str,
+        upstream: Upstream,
+        url: &str,
+        access_failure: PccsError,
+    ) -> Result<AmdKdsResponse, PccsError> {
+        let fetched = self.pcs.get_url_for(upstream, url).await.map_err(|_| access_failure.clone());
+        let (status, headers, body) = self.note(key, fetched).await?;
         let content_type = headers
             .get(axum::http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
@@ -691,18 +718,14 @@ impl Cache {
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
         if (100..200).contains(&status) || (300..400).contains(&status) {
-            return self.note(&key, Err(access_failure)).await;
+            return self.note(key, Err(access_failure)).await;
         }
+        let response =
+            AmdKdsResponse { status, body, content_type, content_disposition, retry_after };
         if status != 200 {
-            let rec =
-                AmdKdsResponse { status, body, content_type, content_disposition, retry_after };
-            self.remember(&key, RecentOutcome::Response(rec.clone())).await;
-            return Ok(rec);
+            self.remember(key, RecentOutcome::Response(response.clone())).await;
         }
-        let rec =
-            AmdKdsRecord { url, body, content_type, content_disposition, fetched_at: unix_time() };
-        save(&self.store, &rec)?;
-        Ok(rec.into())
+        Ok(response)
     }
 
     /// Read-through records are only replaced when the same URL is requested
