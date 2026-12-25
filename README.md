@@ -170,6 +170,19 @@ db_path = "/var/lib/pccs-rs"
 - AMD KDS and NVIDIA RIM responses are cached for 30 days by default. Only
   successful `200` responses are stored; the full upstream URL, including the
   query string, is the cache key.
+- `amd_kds_cache_ttl_seconds` is an upper bound, including for entries saved
+  by older releases. A VCEK or VLEK certificate must be within its
+  `notBefore`–`notAfter` window, as must every certificate in a PEM chain.
+  A CRL must be within `thisUpdate`–`nextUpdate` and less than seven days old
+  in the cache. At the end of a window the entry is no longer served. An
+  out-of-window upstream response yields 502. Unreadable material or a CRL
+  without `nextUpdate` is relayed but not stored. These are time checks, not
+  signature verification.
+- In LAZY mode, the scheduled sweep tries to refresh still-current AMD
+  entries within 48 hours of their signed expiry or the seven-day CRL cap.
+  A failed refresh leaves the existing copy usable only until its original
+  deadline. The configured TTL alone does not trigger background traffic for
+  unused chip IDs. REQ and OFFLINE only sweep expired entries.
 - The NVIDIA RIM host defaults to `https://rim.attestation.nvidia.com`.
   Request paths under `/v1/rim/` are forwarded unchanged. A legacy `.../v1/rim`
   suffix on the configured host is stripped.
@@ -277,8 +290,13 @@ With `N` set, `GET`/`HEAD` on these routes (SGX v4 and v3, TDX v4: `tcb`,
 value replaces any `Cache-Control` the response already carried. Unset keeps
 today's behaviour; `0` is treated as unset (a startup warning is logged).
 
-`/pckcert`, AMD KDS (`/vcek`, `/vlek`), NVIDIA, `/healthz`, admin and write
-routes never get the header. PCK certificates stay uncached.
+The Intel setting does not apply to `/pckcert`, AMD, NVIDIA, `/healthz`,
+admin or write routes. AMD KDS GET/HEAD responses, including errors, always
+send `Cache-Control: no-store` so the origin checks validity on every request.
+Keep Cloudflare Cache Rules for `/vcek/*` and `/vlek/*` on bypass or honor
+origin headers. If these paths were previously cached, remove any forced Edge
+TTL and purge those objects once: new headers do not evict existing copies.
+Check repeated requests for `no-store` and no `CF-Cache-Status: HIT`.
 
 Cloudflare does not cache extensionless paths by default, so a Cache Rule is
 required: match `GET` on `/sgx/certification/*` and `/tdx/certification/*`,

@@ -118,6 +118,25 @@ async fn v3_aliases_are_covered() {
 }
 
 #[tokio::test]
+async fn amd_kds_never_allows_edge_caching() {
+    for max_age in [None, Some(MAX_AGE)] {
+        let app =
+            create_app_from_config(Config { cache_mode: CacheMode::Offline, ..config(max_age) });
+        for path in [
+            "/vcek/v1/Milan/0123456789abcdef?blSPL=1",
+            "/vlek/v1/Milan/0123456789abcdef",
+            "/vcek/v1/Genoa/crl",
+            "/vlek/v1/Turin/cert_chain?invalid=1",
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                let (_, headers) = call(&app, method.clone(), path).await;
+                assert_eq!(cache_control(&headers), ["no-store"], "{method} {path}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn uncovered_routes_never_get_cache_control() {
     let app = create_app_from_config(config(Some(MAX_AGE)));
     for path in [
@@ -125,8 +144,6 @@ async fn uncovered_routes_never_get_cache_control() {
         "/sgx/certification/v4/crl?uri=x",
         "/sgx/certification/v4/appraisalpolicy?fmspc=ABCDABCDABCD",
         "/sgx/certification/v4/platforms",
-        "/vcek/v1/Milan/0123456789abcdef?blSPL=1",
-        "/vlek/v1/Milan/0123456789abcdef",
         "/v1/rim/x",
         "/healthz/live",
         "/healthz/ready",

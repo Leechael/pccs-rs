@@ -219,7 +219,7 @@ pub struct ServeArgs {
     #[arg(long, env = "PCCS_AMD_KDS_URI")]
     pub amd_kds_uri: Option<String>,
 
-    /// Freshness lifetime for cached AMD VCEKs and certificate chains.
+    /// Maximum AMD KDS cache lifetime. Signed validity and the seven-day CRL cap take precedence.
     #[arg(long, env = "PCCS_AMD_KDS_CACHE_TTL_SECONDS")]
     pub amd_kds_cache_ttl_seconds: Option<u64>,
 

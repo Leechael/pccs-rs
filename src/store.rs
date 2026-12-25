@@ -1035,7 +1035,7 @@ impl Store {
     pub fn sweep_prefix<T: for<'de> Deserialize<'de>>(
         &self,
         prefix: &str,
-        expired: impl Fn(&T) -> bool,
+        mut expired: impl FnMut(&T) -> bool,
     ) -> Result<usize, PccsError> {
         // A bounded kind keeps its index and count in step with the deletes.
         let kind = BOUNDED_KINDS.into_iter().find(|kind| *kind == prefix);
