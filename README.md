@@ -178,6 +178,11 @@ db_path = "/var/lib/pccs-rs"
   out-of-window upstream response yields 502. Unreadable material or a CRL
   without `nextUpdate` is relayed but not stored. These are time checks, not
   signature verification.
+- In LAZY mode, the scheduled sweep tries to refresh still-current AMD
+  entries within 48 hours of their signed expiry or the seven-day CRL cap.
+  A failed refresh leaves the existing copy usable only until its original
+  deadline. The configured TTL alone does not trigger background traffic for
+  unused chip IDs. REQ and OFFLINE only sweep expired entries.
 - The NVIDIA RIM host defaults to `https://rim.attestation.nvidia.com`.
   Request paths under `/v1/rim/` are forwarded unchanged. A legacy `.../v1/rim`
   suffix on the configured host is stripped.
